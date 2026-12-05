@@ -1,4 +1,5 @@
 import {
+    find,
     type Actor,type Minute,type Role,type State,
 } from '../model.js';
 import { addVenue, closeVenue, putCoach, removeClosure, saveProduct } from '../program/catalog.js';
@@ -7,8 +8,11 @@ import { changeSlot, createLesson, reviseCapacity } from '../program/planner.js'
 import { cancelLesson, confirmBooking, flushExpired, hold, withdrawBooking } from '../sales/admission.js';
 import { extendPack, sellPack } from '../sales/entitlements.js';
 import { amendUnbilledMark, closeClass, markCheckin, markStage, openClass, resolveClassVisit } from '../field/delivery.js';
+import { registerEvidence } from '../field/evidence.js';
 import { collect, refund } from '../finance/billing.js';
 import { closePeriod } from '../finance/periods.js';
+import { refundPrepayment, refundUnperformed, registerPrepayment } from '../finance/prepayments.js';
+import { declareCutPlan, issueSegmentCharge, closeCrossLesson } from '../cross/settlement.js';
 import * as input from './input.js';
 
 interface Command {
@@ -159,5 +163,87 @@ export const commands:Command[]=[
         role:'finance',name:'finance_close',path:/^\/periods$/,
         process:(state,data,actor,now)=>closePeriod(state,input.id(data.id),input.time(data.from),
             input.time(data.to),input.totals(data.expected),actor,now),
+    },
+    {
+        role:'finance',name:'prepayment_register',path:/^\/(?:prepayments|advances|deposits)$/,
+        process:(state,data,actor,now)=>registerPrepayment(state,{
+            id:input.id(data.id,'预收编号'),
+            booking:input.id(input.pick(data,['booking','bookingId']),'预约编号'),
+            amount:input.cents(data.amount),
+            at:input.time(data.at,'预收时间'),
+            note:data.note===undefined?undefined:input.string(data.note,'预收备注'),
+        },actor,now),
+    },
+    {
+        role:'finance',name:'prepayment_refund',path:/^\/prepayments\/([^/]+)\/refunds?$/,
+        process:(state,data,actor,now,id)=>refundPrepayment(state,id,{
+            id:input.id(data.id,'退款编号'),amount:input.cents(data.amount),
+            at:input.time(data.at,'退款时间'),reason:input.string(data.reason,'退款原因'),
+        },actor,now),
+    },
+    {
+        role:'finance',name:'prepayment_refund_unperformed',path:/^\/prepayments\/([^/]+)\/refund-unperformed$/,
+        process:(state,data,actor,now,id)=>{
+            const prepayment=find(state.prepayments,id,'prepayment');
+            const amount=data.amount===undefined
+                ? prepayment.amount-prepayment.applied-prepayment.refunded
+                : input.cents(data.amount);
+            return refundPrepayment(state,id,{
+                id:input.id(data.id,'退款编号'),amount,
+                at:input.time(data.at,'退款时间'),reason:input.string(data.reason,'退款原因'),
+            },actor,now);
+        },
+    },
+    {
+        role:'finance',name:'cross_refund_unperformed',path:/^\/cross\/bookings\/([^/]+)\/refund-unperformed$/,
+        process:(state,data,actor,now,id)=>refundUnperformed(state,id,input.id(data.id,'退款请求编号'),
+            input.optional(data.amount,v=>input.cents(v)),input.time(data.at,'退款时间'),
+            input.string(data.reason,'退款原因'),actor,now),
+    },
+    {
+        role:'coach',name:'field_evidence',path:/^\/field\/bookings\/([^/]+)\/(?:evidence|intervals|deliveries)$/,
+        process:(state,data,actor,now,id)=>registerEvidence(state,id,
+            input.optional(data.expected,input.revision),{
+                id:input.id(data.id,'凭证编号'),
+                stage:input.whole(data.stage,'阶段序号',0,11),
+                units:input.bps(data.units),
+                from:input.time(input.pick(data,['from','intervalFrom','start']),'区间开始'),
+                to:input.time(input.pick(data,['to','intervalTo','end']),'区间结束'),
+                at:input.time(data.at,'登记时间'),
+                note:input.string(data.note,'现场记录'),
+                refines:input.optional(data.refines,v=>input.id(v,'被细化凭证')),
+            },actor,now),
+    },
+    {
+        role:'finance',name:'cross_cut_plan',path:/^\/cross\/lessons\/([^/]+)\/(?:cut-plan|cuts)$/,
+        process:(state,data,actor,now,id)=>declareCutPlan(state,id,input.array(data.cuts,'切点',row=>{
+            const item=input.record(row);
+            return {
+                id:input.optional(item.id,v=>input.id(v,'切点编号')),
+                at:input.time(item.at,'切点时间'),
+                label:item.label===undefined?undefined:input.string(item.label,'切点名称',60),
+            };
+        },1,8),actor,now),
+    },
+    {
+        role:'finance',name:'segment_charge',path:/^\/(?:segment-charges|segments|cross\/segment-charges|cross\/segments|cross\/settlements|cross\/settle)$/,
+        process:(state,data,actor,now)=>issueSegmentCharge(state,{
+            id:input.id(data.id,'段账单编号'),
+            booking:input.id(input.pick(data,['booking','bookingId']),'预约编号'),
+            from:input.time(input.pick(data,['from','windowFrom','start']),'账段开始'),
+            to:input.time(input.pick(data,['to','windowTo','end']),'账段结束'),
+            at:input.time(data.at,'交割时间'),
+            note:data.note===undefined?undefined:input.string(data.note,'交割说明'),
+            pack:input.optional(data.pack,v=>input.id(v,'课包')),
+            prepayment:input.optional(data.prepayment,v=>input.id(v,'预收编号')),
+            evidence:input.optional(data.evidence,v=>input.array(v,'授课凭证',e=>input.id(e,'凭证编号'),1,30)),
+            kind:data.kind===undefined?'segment':input.choice<'segment'|'adjustment'>(data.kind,'交割类型',['segment','adjustment']),
+            adjusts:input.optional(data.adjusts,v=>input.id(v,'原段账单')),
+            basisPeriod:input.optional(data.basisPeriod,v=>input.id(v,'原账段')),
+        },actor,now),
+    },
+    {
+        role:'coach',name:'cross_close',path:/^\/(?:field\/lessons|cross\/lessons)\/([^/]+)\/(?:cross-close|close)$/,
+        process:(state,data,actor,now,id)=>closeCrossLesson(state,id,input.revision(data.expected),actor,now),
     },
 ];

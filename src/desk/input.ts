@@ -145,8 +145,31 @@ export function slot(data:Input):Slot {
 
 export function totals(raw:unknown) {
     const row=record(raw);
-    const keys=['cashBilled','cashReceived','cashReturned','packageUnits','carries'];
-    return Object.fromEntries(keys.map(key=>[
+    const keys=['cashBilled','cashReceived','cashReturned','packageUnits','carries'] as const;
+    const result=Object.fromEntries(keys.map(key=>[
         key,whole(row[key],key,key==='carries'?-Number.MAX_SAFE_INTEGER:0,Number.MAX_SAFE_INTEGER),
-    ]));
+    ])) as Record<string,number>;
+    // 跨账段预核口径为可选：旧客户端只送五项时行为不变。
+    const crossKeys=['advanceReceived','advanceReturned','advanceApplied',
+        'crossReviewBps'] as const;
+    for (const key of crossKeys) {
+        if (row[key]!==undefined) {
+            result[key]=whole(row[key],key,0,Number.MAX_SAFE_INTEGER);
+        }
+    }
+    return result;
+}
+
+export function optionalNumber(value:unknown,label:string,min:number,max:number) {
+    return value===undefined?undefined:whole(value,label,min,max);
+}
+
+/** 从一组可能的字段名中取第一个存在的值，兼容不同客户端命名。 */
+export function pick(data:Input,keys:string[]) {
+    for (const key of keys) {
+        if (data[key]!==undefined) {
+            return data[key];
+        }
+    }
+    return undefined;
 }

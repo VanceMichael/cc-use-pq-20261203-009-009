@@ -8,6 +8,7 @@ import { aging, balanceInvoice } from '../finance/billing.js';
 import { previewPeriod, receiptBook } from '../finance/periods.js';
 import { classCharges, explainCharge } from '../finance/explain.js';
 import { reconcile } from '../finance/reconcile.js';
+import { bookingLedger, lessonLedger } from '../cross/attribution.js';
 import type { Journal } from '../storage/journal.js';
 import * as input from './input.js';
 
@@ -135,6 +136,73 @@ export const queries:Query[]=[
     {
         roles:['finance'],path:/^\/periods\/([^/]+)$/,
         view:(s,_p,_n,id)=>receiptBook(s,id),
+    },
+    {
+        roles:['office','finance'],path:/^\/(?:prepayments|advances|deposits)$/,
+        view:(s,p)=>{
+            const learner=input.optional(p.get('learner')??undefined,v=>input.id(v,'学员'));
+            const booking=input.optional(p.get('booking')??undefined,v=>input.id(v,'预约'));
+            return Object.values(s.prepayments)
+                .filter(row=>!learner||row.learner===learner)
+                .filter(row=>!booking||row.booking===booking)
+                .sort((a,b)=>a.at-b.at||a.id.localeCompare(b.id))
+                .map(row=>({
+                    ...row,
+                    unapplied:row.amount-row.applied-row.refunded,
+                    allocations:Object.values(s.payments).filter(p=>p.prepayment===row.id)
+                        .map(p=>({payment:p.id,invoice:p.invoice,amount:p.amount,at:p.at})),
+                    refunds:Object.values(s.prepaymentRefunds).filter(r=>r.prepayment===row.id),
+                }));
+        },
+    },
+    {
+        roles:['office','finance'],path:/^\/(?:prepayments|advances|deposits)\/([^/]+)$/,
+        view:(s,_p,_n,id)=>{
+            const prepayment=find(s.prepayments,id,'prepayment');
+            return {
+                prepayment,
+                balance:{
+                    amount:prepayment.amount,applied:prepayment.applied,refunded:prepayment.refunded,
+                    unapplied:prepayment.amount-prepayment.applied-prepayment.refunded,
+                },
+                allocations:Object.values(s.payments).filter(p=>p.prepayment===id)
+                    .map(p=>({payment:p.id,invoice:p.invoice,amount:p.amount,at:p.at,clerk:p.clerk})),
+                refunds:Object.values(s.prepaymentRefunds).filter(r=>r.prepayment===id),
+                ledger:bookingLedger(s,prepayment.booking),
+            };
+        },
+    },
+    {
+        roles:['office','finance','coach'],path:/^\/cross\/lessons\/([^/]+)\/ledger$/,
+        view:(s,_p,_n,id,_j,a)=>{
+            const lesson=find(s.lessons,id,'lesson');
+            if (a.role==='coach'&&!lesson.coaches.includes(a.id)) {
+                authorize(a,'office');
+            }
+            return lessonLedger(s,id);
+        },
+    },
+    {
+        roles:['office','finance'],path:/^\/lessons\/([^/]+)\/cross-ledger$/,
+        view:(s,_p,_n,id)=>lessonLedger(s,id),
+    },
+    {
+        roles:['office','finance','coach'],path:/^\/lessons\/([^/]+)\/segments$/,
+        view:(s,_p,_n,id,_j,a)=>{
+            const lesson=find(s.lessons,id,'lesson');
+            if (a.role==='coach'&&!lesson.coaches.includes(a.id)) {
+                authorize(a,'office');
+            }
+            return lessonLedger(s,id);
+        },
+    },
+    {
+        roles:['office','finance'],path:/^\/cross\/bookings\/([^/]+)\/ledger$/,
+        view:(s,_p,_n,id)=>bookingLedger(s,id),
+    },
+    {
+        roles:['finance'],path:/^\/cross\/periods\/preview$/,
+        view:(s,p)=>previewPeriod(s,input.moment(p,'from'),input.moment(p,'to')),
     },
     {
         roles:['office','finance'],path:/^\/audit$/,

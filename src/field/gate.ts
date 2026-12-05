@@ -1,4 +1,4 @@
-import { DeskError, find, participants, type Lesson,type Minute,type State } from '../model.js';
+import { DeskError, find, participants, type Lesson, type Minute, type State } from '../model.js';
 import { eligibility } from '../program/eligibility.js';
 import { packBalance } from '../sales/entitlements.js';
 import { unfinished } from './delivery.js';
@@ -78,15 +78,29 @@ export function learnerItinerary(state:State,id:string,now:Minute) {
     const calendar=bookings.map(booking=>{
         const lesson=find(state.lessons,booking.lesson,'lesson');
         const bill=invoices.get(booking.id);
+        const crossState=state.crossBookings[booking.id];
+        const crossInvoices=Object.values(state.invoices).filter(inv=>inv.booking===booking.id&&inv.cross);
         const operational=booking.status==='held' && booking.expiresAt<=now?'hold_elapsed':booking.status;
         return {booking:booking.id,lesson:lesson.id,start:lesson.start,end:lesson.end,venue:lesson.venue,
             track:lesson.product.track,status:operational,lessonStatus:lesson.status,
             confirmedAt:booking.confirmedAt,field:state.field[booking.id]?.resolution?.kind,
-            invoice:bill?.id,recognized:bill?.recognized};
+            invoice:bill?.id,recognized:bill?.recognized,
+            cross: crossState ? {
+                status:crossState.status,
+                recognizedBps:crossState.recognizedBps,
+                chargedUnits:crossState.chargedUnits,
+                reservedUnits:crossState.reservedUnits,
+                segmentInvoices:crossInvoices.map(inv=>inv.id),
+            } : undefined};
     }).sort((a,b)=>a.start-b.start||a.booking.localeCompare(b.booking));
     return {
         learner:id,
         calendar,
         packs:Object.values(state.packs).filter(row=>row.learner===id).map(row=>packBalance(state,row.id,now)),
+        advances:Object.values(state.prepayments).filter(row=>row.learner===id).map(row=>({
+            id:row.id,booking:row.booking,amount:row.amount,at:row.at,
+            applied:row.applied,refunded:row.refunded,
+            unapplied:row.amount-row.applied-row.refunded,
+        })),
     };
 }

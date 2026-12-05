@@ -14,10 +14,27 @@ export function sellPack(state:State,value:Omit<Pack,'revision'>, now:Minute) {
 export function packBalance(state:State,id:string,now:Minute,excludeBooking?:string) {
     const pack=find(state.packs,id,'pack');
     const funded=Object.values(state.bookings).filter(value => value.quote.pack===id);
-    const charges=new Map(Object.values(state.invoices).map(value => [value.booking,value]));
-    const consumed=addAmounts(funded,value => charges.get(value.id)?.units ?? 0);
-    const held=addAmounts(funded.filter(value => value.id!==excludeBooking && active(value,now)
-        && !charges.has(value.id)), value=>value.quote.packUnits);
+    // 一张课包可能对应同一学员跨段多张段账单；按账单逐张累计课时。
+    const consumed=addAmounts(Object.values(state.invoices).filter(value=>value.units>0
+        && (state.bookings[value.booking]?.quote.pack===id || value.cross?.pack===id)),
+        value=>value.units);
+    let held=0;
+    for (const value of funded) {
+        if (value.id===excludeBooking || !active(value,now)) {
+            continue;
+        }
+        const cross=state.crossBookings[value.id];
+        if (cross) {
+            // 跨段课包报名：已扣部分进 consumed，剩余承诺由跨段状态显式预留，
+            // 终局未发生的课时在 cross-close 时释放为 0。
+            held+=cross.reservedUnits;
+            continue;
+        }
+        const billed=Object.values(state.invoices).some(invoice=>invoice.booking===value.id);
+        if (!billed) {
+            held+=value.quote.packUnits;
+        }
+    }
     return {id,initial:pack.units,consumed,held,available:pack.units-consumed-held,until:pack.until};
 }
 

@@ -8,7 +8,8 @@
     "build": "node node_modules/typescript/bin/tsc -p tsconfig.json",
     "test": "npm run build && node --disable-warning=ExperimentalWarning --test dist/tests/*.test.js",
     "start": "node --disable-warning=ExperimentalWarning dist/src/desk/server.js",
-    "demo": "node --disable-warning=ExperimentalWarning dist/src/desk/demo.js"
+    "demo": "node --disable-warning=ExperimentalWarning dist/src/desk/demo.js",
+    "demo:cross": "node --disable-warning=ExperimentalWarning dist/src/desk/demo-cross.js"
   },
   "devDependencies": {
     "@types/node": "22.15.30",

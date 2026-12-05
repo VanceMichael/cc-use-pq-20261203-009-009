@@ -5,6 +5,7 @@ import {
 import { eligibility } from '../program/eligibility.js';
 import { issueInvoice } from '../finance/billing.js';
 import { flushExpired } from '../sales/admission.js';
+import { deliveredBps } from '../cross/attribution.js';
 
 function actingCoach(lesson:Lesson,actor:Actor) {
     if (!lesson.coaches.includes(actor.id) || actor.role!=='coach') {
@@ -78,12 +79,12 @@ export function markStage(state:State,id:string,expected:number,data:Omit<Mark,'
     return field;
 }
 
-function taughtFraction(lesson:Lesson,field:FieldRecord) {
+export function markFraction(lesson:Lesson,field:FieldRecord) {
     return Math.floor(addAmounts(field.marks,mark=>mark.units*lesson.product.stageWeights[mark.stage])/10000);
 }
 
-function applicable(lesson:Lesson,field:FieldRecord,kind:Outcome, now:Minute) {
-    const taught=taughtFraction(lesson,field);
+/** 出勤结论与实际交付权重的核对规则，普通结课与跨段终局共用。 */
+export function checkOutcome(lesson:Lesson,field:FieldRecord,taught:number,kind:Outcome, now:Minute) {
     if (kind==='taught' && (!field.checkin || taught!==10000)) {
         conflict('incomplete_teaching','未实际完整教学，不可登记全课交付');
     }
@@ -99,6 +100,12 @@ function applicable(lesson:Lesson,field:FieldRecord,kind:Outcome, now:Minute) {
     return taught;
 }
 
+function applicable(state:State,lesson:Lesson,field:FieldRecord,kind:Outcome, now:Minute) {
+    const booking=find(state.bookings,field.booking,'booking');
+    const taught=deliveredBps(state,booking);
+    return checkOutcome(lesson,field,taught,kind,now);
+}
+
 export function resolveClassVisit(state:State,id:string,expected:number,kind:Outcome,reason:string,
     actor:Actor,now:Minute) {
     const {lesson,field}=locate(state,id,actor);
@@ -106,7 +113,7 @@ export function resolveClassVisit(state:State,id:string,expected:number,kind:Out
     if (field.resolution) {
         conflict('outcome_written','已有出勤决定，不能直接覆盖');
     }
-    applicable(lesson,field,kind,now);
+    applicable(state,lesson,field,kind,now);
     field.resolution={kind,by:actor.id,at:now,reason};
     field.revision+=1;
     return field;
@@ -133,15 +140,22 @@ export function amendUnbilledMark(state:State,id:string,expected:number, stage:n
     return {record:field,previous:earlier};
 }
 
-function closeParticipant(state:State,booking:Booking,lesson:Lesson,actor:Actor,now:Minute) {
+export function closeParticipant(state:State,booking:Booking,lesson:Lesson,actor:Actor,now:Minute) {
     const field=find(state.field,booking.id,'field');
     const outcome=field.resolution;
     if (!outcome) {
         conflict('roster_unresolved','名册上还有未核定结果的学员 ' + booking.id);
     }
-    const fraction=applicable(lesson,field,outcome.kind,now);
+    const fraction=applicable(state,lesson,field,outcome.kind,now);
     return issueInvoice(state,booking,outcome.kind==='absent'?'absent':'teaching',
         outcome.kind==='absent'?booking.quote.noShowBps:fraction,actor,now);
+}
+
+function lessonIsCross(state:State,lessonId:string) {
+    return Boolean(state.cutPlans[lessonId]
+        || Object.values(state.crossBookings).some(cb=>cb.lesson===lessonId)
+        || Object.values(state.invoices).some(inv=>inv.lesson===lessonId&&inv.cross)
+        || Object.values(state.deliveryEvidence).some(e=>state.bookings[e.booking]?.lesson===lessonId));
 }
 
 export function closeClass(state:State,id:string,expected:number,actor:Actor,now:Minute) {
@@ -150,6 +164,9 @@ export function closeClass(state:State,id:string,expected:number,actor:Actor,now
     expectRevision(lesson.rosterRevision,expected);
     if (lesson.status!=='running' || now<lesson.end) {
         conflict('close_window','仅可结清已过计划结束时间的开课班次');
+    }
+    if (lessonIsCross(state,id)) {
+        conflict('cross_close_required','该班次办理了跨账段预收或段交割，请使用 /field/lessons/:id/cross-close 终局');
     }
     const entries=participants(state,id,now).filter(item=>item.status==='enrolled');
     const invoices=entries.map(item=>closeParticipant(state,item,lesson,actor,now));
@@ -167,5 +184,5 @@ export function unfinished(state:State,lesson:Lesson) {
         .map(item=>find(state.field,item.id,'field'))
         .filter(row=>!row.resolution)
         .map(row=>({booking:row.booking, checkedIn:Boolean(row.checkin),
-            lastStage:row.marks.at(-1)?.stage ?? -1, completedBps:taughtFraction(lesson,row)}));
+            lastStage:row.marks.at(-1)?.stage ?? -1, completedBps:deliveredBps(state,find(state.bookings,row.booking,'booking'))}));
 }
